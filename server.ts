@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { authHandler, initAuth, profileFromRequest } from './server/auth.ts';
-import { connectDb, saveStore } from './server/db.ts';
+import { connectDb, reloadStore, saveStore } from './server/db.ts';
 import { registerCallbacks, startPayment } from './server/sslcommerz.ts';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
@@ -29,6 +29,27 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+
+let ready: Promise<void> | undefined;
+let turn: Promise<void> = Promise.resolve();
+app.use(async (req, res, next) => {
+  try {
+    ready ??= connectDb().then(initAuth).catch((err) => { ready = undefined; throw err; });
+    await ready;
+    if (req.path.startsWith('/api/ba/')) return next(); // Better Auth reads MongoDB itself
+    // One request at a time per instance, so a reload cannot overwrite a change in progress.
+    const previous = turn;
+    let done!: () => void;
+    turn = new Promise<void>((resolve) => { done = resolve; });
+    res.once('close', () => void previous.then(done));
+    await previous;
+    await reloadStore();
+    next();
+  } catch (err) {
+    console.error('[startup]', (err as Error).message);
+    res.status(500).json({ error: 'Server is not ready. Please try again.' });
+  }
+});
 const PORT = Number(process.env.PORT) || 5000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
@@ -1100,21 +1121,22 @@ app.use('/api', (_req, res) => {
 
 // ---------- STATIC & VITE MIDDLEWARE ----------
 
+app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  console.error('[CaterPro Server Error]', err.message);
+  res.status(500).json({ error: 'An unexpected server error occurred.' });
+});
+
 async function startServer(): Promise<void> {
-  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[CaterPro Server Error]', err.message);
-    res.status(500).json({ error: 'An unexpected server error occurred.' });
-  });
-
-  await connectDb();
-  initAuth();
-
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`CaterPro server listening on http://localhost:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start CaterPro server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start CaterPro server:', err);
+    process.exit(1);
+  });
+}
+
+export default app;

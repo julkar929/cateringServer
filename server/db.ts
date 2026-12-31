@@ -41,6 +41,13 @@ export async function connectDb(): Promise<void> {
   if (!uri) throw new Error('MONGODB_URI is required');
   const client = await new MongoClient(uri, { ignoreUndefined: true }).connect();
   database = client.db(process.env.DB_NAME || 'caterpro');
+  await reloadStore();
+  await database.collection('users').createIndex({ email: 1 }, { unique: true });
+}
+
+// Serverless instances do not share memory, so read the latest data before each request.
+export async function reloadStore(): Promise<void> {
+  await queue;
   const meta = await database.collection<any>('meta').findOne({ _id: 'app' });
   if (!meta) await saveStore(); // first run: store the starter data
   else {
@@ -57,5 +64,4 @@ export async function connectDb(): Promise<void> {
     }
     saved.set('meta', new Map(snapshot('meta').map((d) => [d.id, JSON.stringify(d)])));
   }
-  await database.collection('users').createIndex({ email: 1 }, { unique: true });
 }
